@@ -7,13 +7,35 @@ import {
   ListResourcesRequestSchema,
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
-  CallToolResult,
   Tool,
 } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { execSync } from "child_process";
 
 // Define the tools for Shortcuts interaction
 const TOOLS: Tool[] = [
+  {
+    name: "list_shortcut_categories",
+    description: "List all available shortcut categories (mcp-* folders)",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "list_shortcuts",
+    description: "List shortcuts in a specific category",
+    inputSchema: {
+      type: "object",
+      properties: {
+        category: {
+          type: "string",
+          description: "Category name (without mcp- prefix, e.g., 'notes', 'things')"
+        },
+      },
+      required: ["category"],
+    },
+  },
   {
     name: "run_shortcut",
     description: "Run a Shortcuts automation by name",
@@ -29,30 +51,48 @@ const TOOLS: Tool[] = [
       required: ["name"],
     },
   },
-  {
-    name: "list_shortcuts",
-    description: "List all available shortcuts",
-    inputSchema: {
-      type: "object",
-      properties: {},
-    },
-  },
 ];
 
-// Global state to track shortcuts
+// Global state to track shortcuts and categories
 let availableShortcuts: string[] = [];
+let availableCategories: string[] = [];
 
-function updateShortcutsList() {
+function getMcpCategories(): string[] {
   try {
-    const stdout = execSync("shortcuts list").toString();
+    const stdout = execSync("shortcuts list --folders").toString();
+    const allFolders = stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    
+    // Filter folders that start with 'mcp-' and remove the prefix
+    const mcpFolders = allFolders
+      .filter((folder) => folder.startsWith("mcp-"))
+      .map((folder) => folder.substring(4)); // Remove 'mcp-' prefix
+    
+    return mcpFolders;
+  } catch (error) {
+    console.error("Failed to list folders:", error);
+    return [];
+  }
+}
+
+function updateShortcutsList(category: string) {
+  try {
+    const folderName = `mcp-${category}`;
+    const stdout = execSync(`shortcuts list -f "${folderName}"`).toString();
     availableShortcuts = stdout
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
   } catch (error) {
-    console.error("Failed to list shortcuts:", error);
+    console.error(`Failed to list shortcuts for category '${category}':`, error);
     availableShortcuts = [];
   }
+}
+
+function updateCategoriesList() {
+  availableCategories = getMcpCategories();
 }
 
 async function handleToolCall(
@@ -60,14 +100,44 @@ async function handleToolCall(
   args: any
 ): Promise<CallToolResult> {
   switch (name) {
-    case "list_shortcuts": {
-      updateShortcutsList();
-      console.error("MCP shortcuts: Listing shortcuts");
+    case "list_shortcut_categories": {
+      updateCategoriesList();
+      console.error("MCP shortcuts: Listing categories");
       return {
         content: [
           {
             type: "text",
-            text: `Available shortcuts:\n${availableShortcuts.join("\n")}`,
+            text: availableCategories.length > 0
+              ? `Available shortcut categories:\n${availableCategories.join("\n")}`
+              : "No MCP shortcut categories found. Create folders with 'mcp-' prefix in the Shortcuts app.",
+          },
+        ],
+        isError: false,
+      };
+    }
+
+    case "list_shortcuts": {
+      if (!args.category) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "Category parameter is required. Use list_shortcut_categories to see available categories.",
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      updateShortcutsList(args.category);
+      console.error(`MCP shortcuts: Listing shortcuts for category '${args.category}'`);
+      return {
+        content: [
+          {
+            type: "text",
+            text: availableShortcuts.length > 0
+              ? `Shortcuts in category '${args.category}':\n${availableShortcuts.join("\n")}`
+              : `No shortcuts found in category '${args.category}'. Make sure the 'mcp-${args.category}' folder exists and contains shortcuts.`,
           },
         ],
         isError: false,
@@ -137,7 +207,7 @@ server.setRequestHandler(ListResourcesRequestSchema, async () => ({
     {
       uri: "shortcuts://list",
       mimeType: "text/plain",
-      name: "Available Shortcuts",
+      name: "Available Shortcut Categories",
     },
   ],
 }));
@@ -146,13 +216,15 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
   const uri = request.params.uri.toString();
 
   if (uri === "shortcuts://list") {
-    updateShortcutsList();
+    updateCategoriesList();
     return {
       contents: [
         {
           uri,
           mimeType: "text/plain",
-          text: availableShortcuts.join("\n"),
+          text: availableCategories.length > 0
+            ? `Available categories:\n${availableCategories.join("\n")}\n\nUse list_shortcuts with a category to see shortcuts in that category.`
+            : "No MCP shortcut categories found. Create folders with 'mcp-' prefix in the Shortcuts app.",
         },
       ],
     };
@@ -173,8 +245,8 @@ async function runServer() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
 
-  // Initial shortcuts list update
-  updateShortcutsList();
+  // Initial categories list update
+  updateCategoriesList();
 }
 
 runServer().catch(console.error);

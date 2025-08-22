@@ -3,3 +3,6 @@ archive/
 *.log
 .env*
 node_modules/
+
+.DS_Store
+bun.lock
